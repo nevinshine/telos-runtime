@@ -1,171 +1,460 @@
-# Telos
+# Telos Runtime
 
-### Intent-Based Runtime Security for Autonomous AI Agents
+### Intent-Driven Runtime Security Research for Autonomous AI Agents
 
 <p align="center">
   <img src="https://img.shields.io/badge/Kernel-eBPF%20%2F%20LSM-orange?style=for-the-badge&logo=linux" />
-  <img src="https://img.shields.io/badge/AI-Cortex%20Engine-blueviolet?style=for-the-badge&logo=openai" />
-  <img src="https://img.shields.io/badge/XDP-Hyperion%20Bridge-00b894?style=for-the-badge&logo=fastify" />
-  <img src="https://img.shields.io/badge/Version-1.0-blue?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Control%20Plane-Cortex-blueviolet?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Network-XDP%20Integration-00b894?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Status-Research%20Prototype-yellow?style=for-the-badge" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" />
 </p>
 
-Telos is a Linux kernel-level security runtime that enforces AI agent behavior through **Natural Language Intent Declarations**, **eBPF/LSM syscall gates**, and **real-time Information Flow Control**. Instead of writing static YAML rules, security policies are dynamically generated from what programs _say_ they intend to do.
+Telos Runtime is a systems-security research project exploring how autonomous AI-agent workloads can be monitored and constrained through intent-driven policy evaluation, Linux eBPF LSM hooks, process taint tracking, and network controls.
+
+The project combines a Python-based control plane (Cortex), a Go eBPF loader and daemon, and C-based kernel programs. It explores how declared agent goals, process identity, filesystem sensitivity, and network permissions can be coordinated across user space and the Linux kernel.
+
+Rather than treating an agent's declared intent as a security guarantee, Telos investigates how that intent can inform runtime policy decisions and kernel-mediated enforcement.
 
 ---
 
-## Latest Validation — Phase 2.3.2: Child Cgroup Identity
+## Project Scope and Validation
 
-Fedora 45 runtime testing successfully compiled and loaded the diagnostic eBPF
-object, attached `tp_btf/task_newtask` and `tp_btf/sched_process_fork`, and
-collected ring-buffer events. Ordinary fork reported parent and child cgroup
-IDs of `7294`; `CLONE_INTO_CGROUP` reported parent cgroup ID `7294` and child
-cgroup ID `7314`.
+Telos contains implementation work across several areas:
 
-This validates the diagnostic child-task identity mechanism only, **not
-production Telos LSM enforcement or production readiness**. See
-[the runtime validation report](docs/phase2-child-cgroup-runtime-validation.md).
+- Intent evaluation using deterministic domain and execution classifiers.
+- Linux eBPF LSM execution, file-access, and network hooks.
+- Process registration and taint-state management.
+- Fork and selected IPC-related taint propagation.
+- DNS interception and domain intelligence.
+- Browser-side taint reporting through Browser Eye.
+- Audit logging, telemetry, and watchdog mechanisms.
+- Experimental integrations with Hyperion XDP and Sentinel VMI.
+
+The project is an experimental research system. Its components have different levels of implementation and validation; their presence does not imply that every subsystem is production-ready or that every architectural path has been tested end to end.
+
+### Recorded runtime validation: Phase 2.3.2
+
+<text>5 November 2026 — Fedora 45 testing environment</text>
+
+A diagnostic child-cgroup identity experiment successfully compiled and loaded test-only eBPF objects, attached typed tracepoint programs, and collected ring-buffer events.
+
+| Experiment | Parent cgroup ID | Child cgroup ID |
+|---|---:|---:|
+| Ordinary fork | 7294 | 7294 |
+| `CLONE_INTO_CGROUP` | 7294 | 7314 |
+
+The experiment demonstrated that the child-task tracepoint observation could identify the destination cgroup in the tested `CLONE_INTO_CGROUP` case, independently of the current-task cgroup value.
+
+**Validation boundary:** this result applies only to the diagnostic BPF probe, tracepoint attachments, and ring-buffer event collection. It does not validate production Telos LSM enforcement, production process-map updates, first-operation authorization, taint lifecycle correctness, or production readiness.
+
+See [Phase 2.3.2 Child Cgroup Runtime Validation](docs/phase2-child-cgroup-runtime-validation.md) for the recorded methodology and limitations.
 
 ---
 
-## What is Telos? (The Simple Version)
+## What is Telos Runtime?
 
-Imagine your computer is a high-security building. Usually, if an employee (a program) has an ID badge, they can walk anywhere — into the vault, out the front door, or to the filing cabinets.
+Autonomous agents interact with external services, execute commands, access files, and consume potentially untrusted content. A declared goal alone cannot ensure that their actual runtime behaviour remains within acceptable boundaries.
 
-**Telos changes the rules.** When a program wants to do something, it must first declare its _intent_ in plain English:
+Telos explores a system in which an agent's planned actions are evaluated against its stated goal, and selected decisions are reflected in kernel-level policy state.
 
-> _"I need to download a weather report from weather.com"_
+For example, an agent might declare:
 
-Telos uses an Intelligence Engine to instantly translate that intent into exact boundaries:
+> I need to download a weather report from weather.com.
 
-- **You can only use `curl`** (not `nc`, not `bash`, not `wget`)
-- **You can only connect to `weather.com`** (nothing else)
-- **If you touch passwords, all your network access is revoked instantly**
+Cortex evaluates the declared goal and its planned network and execution actions. If the request is approved, it can issue time-bounded policy updates for the associated process.
 
-If the program suddenly tries to sneak into the vault (access a sensitive file like `/etc/shadow`), Telos sounds the alarm and permanently locks all the doors — meaning the program can't steal the data and run away. It protects your system by ensuring programs only do **exactly what they promised to do.**
+The kernel-side components then evaluate selected operations for tracked processes, including:
 
-> [!IMPORTANT]
-> Telos operates at the **kernel level** using eBPF. This means no program can bypass it — not even root-level malware. The enforcement happens inside the Linux kernel itself, before any user-space code can interfere.
+- Executable launches.
+- File-open operations involving configured sensitive inodes.
+- Outbound connection attempts.
+- Process creation and selected taint-propagation events.
+
+This design aims to reduce the gap between an agent's declared task and its observable system behaviour.
+
+The current implementation uses a mixture of deterministic rules, policy state, and optional local LLM escalation. It does not derive a complete security policy from arbitrary natural-language descriptions.
 
 ---
 
-## How It Works (Technical Deep Dive)
+## Architecture
 
-Telos is powered by **eBPF** (Extended Berkeley Packet Filter), **Linux Security Modules (LSM)**, and an **AI inference engine (Cortex)**. It dynamically isolates and bounds the execution and network access of autonomous AI agents.
-
-### Architecture
+Telos separates its control plane from its kernel enforcement components.
 
 ```mermaid
-graph TD
-    classDef userSpace fill:#1e1e1e,stroke:#3776AB,stroke-width:2px,color:#fff
-    classDef kernelSpace fill:#1e1e1e,stroke:#D22128,stroke-width:2px,color:#fff
-    classDef edgeSpace fill:#1e1e1e,stroke:#00ADD8,stroke-width:2px,color:#fff
-
-    subgraph User_Space ["Intelligence Plane"]
-        A["Autonomous AI Agent"] -->|Declares Intent| C["Cortex AI Control Plane"]
-        C -->|Domain Intel L0-L4| C
-        C -->|Exec Intel LOLBin Det| C
+flowchart TD
+    subgraph Agent["Agent and Browser Layer"]
+        A["Autonomous AI Agent"]
+        B["Browser Eye Extension"]
+        A -->|Goal and planned actions| C
+        B -->|Browser taint signals| C
     end
 
-    subgraph IPC ["Inter-Process Communication"]
-        C <-->|Unix Socket / Heartbeat| G["Go eBPF Daemon"]
+    subgraph Control["Cortex Control Plane - Python"]
+        C["Cortex gRPC Server"]
+        D["Intent Verifier"]
+        E["Domain Intelligence"]
+        F["Execution Intelligence"]
+        G["Optional Local LLM Escalation"]
+        H["Guardian and Taint Manager"]
+        C --> D
+        D --> E
+        D --> F
+        E -->|Ambiguous decisions| G
+        C --> H
+        D --> H
     end
 
-    subgraph Kernel_Space ["Enforcement Plane"]
-        G -->|Update Maps| M[("eBPF Hash/LRU Maps")]
-        M --- H1("lsm/bprm_check_security")
-        M --- H2("lsm/socket_connect")
-        M --- H3("lsm/file_open")
-
-        H3 -.->|Dynamic Taint IFC| M
-        H1 -.->|Execution Gate| B1(("Deny/Allow"))
-        H2 -.->|Network Gate| B2(("Deny/Allow"))
+    subgraph IPC["Local IPC"]
+        I["Unix Socket"]
     end
 
-    subgraph Network_Edge ["Hyperion Bridge"]
-        C -.->|RPC Push| XDP["Hyperion XDP"]
-        XDP -->|Wire-Speed Drop| NIC(("Physical NIC"))
+    subgraph Kernel["Kernel Enforcement Plane"]
+        J["Go eBPF Loader and Daemon"]
+        K[("eBPF Maps")]
+        L["LSM: bprm_check_security"]
+        M["LSM: file_open"]
+        N["LSM: socket_connect"]
+        O["Fork and IPC Tracking"]
+        J --> K
+        K --> L
+        K --> M
+        K --> N
+        K --> O
     end
 
-    class A,C userSpace
-    class G,M,H1,H2,H3 kernelSpace
-    class XDP,NIC edgeSpace
+    C <--> I
+    I <--> J
+    H -->|Taint and policy updates| I
+
+    subgraph Integrations["Optional External Integrations"]
+        P["Hyperion XDP"]
+        Q["Sentinel VMI / HEKI"]
+    end
+
+    C -.->|Experimental IPC integration| P
+    J -.->|Optional map-registration bridge| Q
 ```
 
-### The Dual-Gate Architecture
+The diagram describes the intended component relationships. Optional integrations and complete end-to-end enforcement paths have not all been independently validated.
 
-Telos implements two independent enforcement gates in the kernel:
+### Main components
 
-**1. Execution Gate** (`lsm/bprm_check_security`)
-- Intercepts every `execve()` syscall before a binary runs
-- Checks the binary name against a per-intent allowlist stored in `exec_policy_map`
-- Blocks Living-off-the-Land Binaries (LOLBins) like `nc`, `bash`, `wget` unless explicitly authorized
-- Inherits policy from parent processes to prevent fork/exec bypass
+| Component | Language | Responsibility |
+|---|---|---|
+| Cortex | Python | Intent evaluation, policy decisions, agent registry, taint management |
+| Telos Core | C / eBPF | Kernel LSM programs, maps, process and taint enforcement |
+| Go Loader | Go | BPF loading, hook attachment, map management, IPC and telemetry |
+| Browser Eye | JavaScript | Browser-side content and taint reporting |
+| Hyperion Integration | Python / IPC | Experimental communication with the separate XDP project |
+| HEKI Bridge | Go | Experimental registration of selected BPF map regions with Sentinel VMI |
 
-**2. Network Gate** (`lsm/socket_connect`)
-- Intercepts every outbound `connect()` syscall
-- Verifies the destination IP against a dynamic allowlist populated by intent declarations
-- Blocks IPv6 entirely for managed agents (prevents firewall bypass)
-- Automatically expires network windows after intent TTL
+---
 
-> [!NOTE]
-> Both gates operate at **O(1)** using eBPF hash maps. There is zero regex matching, zero string parsing, and zero copying in the hot path. Lookups are single hash table probes.
+## Intent Evaluation
 
-### Information Flow Control (The Capstone)
+Cortex provides the user-space control plane for agent registration, intent evaluation, and policy updates.
 
-The most advanced feature of Telos is its **cross-vector taint tracking**:
+The intent-verification path evaluates two main categories of planned actions:
 
-1. Agent declares intent and gets authorized for `curl` + `cat` + `weather.com`
-2. Agent reads `/etc/shadow` (a file mapped as `CRITICAL` in the inode map)
-3. The `file_open` eBPF hook **dynamically elevates** the agent's taint level to `TAINT_CRITICAL`
-4. The `socket_connect` hook detects the elevated taint and triggers a **Network Slam**
-5. All outbound connections return `-EPERM` — the data **never leaves the machine**
+1. Network actions.
+2. Executable actions.
 
-> [!CAUTION]
-> The Network Slam is irreversible for the lifetime of the process. Once taint is elevated to CRITICAL, the agent cannot make any network connections, even to previously authorized destinations. This is by design — if a process touched sensitive data, it must be assumed compromised.
+It also checks the agent's current taint state before approving a new intent.
 
 ### Domain Intelligence Engine
 
-The DNS proxy on port `5353` runs a 5-layer classification pipeline:
+The Domain Intelligence Engine uses a local SQLite database and deterministic classification logic.
+
+Its classification pipeline explores five stages:
 
 | Layer | Function | Method |
-|:------|:---------|:-------|
-| L0 | Root domain extraction | Subdomain / combo-squat defense |
-| L1 | Exact match | SQLite hash index lookup |
-| L2 | Typosquat detection | Levenshtein distance + homoglyph normalization |
-| L3 | Category mismatch | Intent-to-category validation |
-| L4 | Reputation scoring | Trust level + risk flag aggregation |
+|---|---|---|
+| L0 | Root-domain extraction | Domain normalization and root-domain matching |
+| L1 | Exact matching | SQLite domain and reputation lookup |
+| L2 | Typosquat detection | Bounded Levenshtein comparison and homoglyph normalization |
+| L3 | Category mismatch | Comparison between domain category and intent keywords |
+| L4 | Reputation and risk | Trust values and risk-flag scoring |
 
-A combined score determines the decision: **ALLOW** (< 30), **ESCALATE** (30-59), or **DENY** (>= 60).
+The classifier combines these signals into a decision:
 
-> [!TIP]
-> The LLM is **never** in the hot path. It is only called for ESCALATE decisions (estimated < 5% of queries). All ALLOW and DENY decisions are purely deterministic, O(1) lookups.
+- `ALLOW`
+- `ESCALATE`
+- `DENY`
 
-### Hyperion XDP Bridge
+Repeated classifications can use an in-memory LRU cache. The complete classification path is not guaranteed to have constant-time complexity because it includes database operations and string-based similarity checks.
 
-When the Domain Intelligence Engine denies a domain, Telos resolves the underlying IP addresses and pushes them to **Hyperion XDP** via an HTTP RPC call to `:9095/block`. Hyperion inserts these IPs into an eBPF `blacklist_map`, and the XDP hook drops matching packets at the **NIC driver level** — before the Linux network stack even allocates a socket buffer.
+### Execution Intelligence Engine
 
-> [!WARNING]
-> When attached to a physical NIC, Hyperion XDP drops are **irreversible** at the hardware level. Blacklisted IPs will experience 100% packet loss. Use with caution on production interfaces.
+The Execution Intelligence Engine evaluates planned command execution against the declared goal.
+
+Its rule-based classification considers:
+
+- Known safe binaries.
+- Living-off-the-land binaries (LOLBins).
+- Sensitive path references.
+- Basic path-traversal patterns.
+- Keyword-based intent-to-binary mappings.
+
+The engine returns a score and an `ALLOW`, `ESCALATE`, or `DENY` decision.
+
+The current verifier treats escalated execution actions as denied rather than automatically approving them.
+
+The resulting execution policy can be written to the kernel's `exec_policy_map`, subject to the intent-verification result.
+
+### Optional LLM Escalation
+
+Telos includes an optional local LLM verifier using `llama-cpp-python`.
+
+The LLM is used for domain decisions classified as `ESCALATE` when a compatible local model is available.
+
+The intended separation is:
+
+- Deterministic classification for ordinary decisions.
+- Local model inference for ambiguous cases.
+- Persisted domain verdicts for later classification.
+
+If the LLM is unavailable or inference fails, the escalation path denies the ambiguous domain.
+
+The LLM is not a kernel enforcement mechanism, a formal verifier, or a security proof. Its output remains a control-plane decision.
 
 ---
 
-## Features
+## Kernel-Level Enforcement
 
-| Feature | Description |
-|:--------|:-----------|
-| Intent-Based Policy | Agents declare goals in natural language — policies are auto-generated |
-| Dual-Gate Enforcement | Separate Execution Gate (`execve`) and Network Gate (`socket_connect`) |
-| Dynamic IFC | Touching sensitive files elevates taint and triggers Network Slam |
-| Domain Intelligence | O(1) SQLite-backed scoring with typosquat and homoglyph detection |
-| LOLBin Defense | Blocks living-off-the-land binaries per-intent |
-| Dynamic Drawbridge | Network windows auto-expire after intent TTL |
-| DNS Interception | Transparent proxy with real-time domain classification |
-| Mirage Deception | Honeypot files that trap and fingerprint attacker behavior |
-| Fail-Open/Closed Watchdog | Bidirectional heartbeat between eBPF and Cortex planes |
-| Prometheus Metrics | Enterprise-grade observability on `:9094/metrics` |
-| Hyperion XDP Bridge | Malicious IPs pushed to XDP for wire-speed packet drops |
-| Sentinel Heki | Hypervisor-Enforced Kernel Integrity for hardware-level BPF map protection |
+The Telos Core contains eBPF programs designed to mediate selected operations through Linux Security Module hooks and tracepoints.
+
+The Go loader loads the BPF collection, manages shared maps, and attaches the principal enforcement programs.
+
+### 1. Execution Gate
+
+`lsm/bprm_check_security`
+
+The execution gate evaluates executable launches for tracked processes.
+
+The current implementation combines:
+
+- Process taint checks.
+- Execution-policy lookup.
+- Parent-process policy lookup when a direct policy entry is unavailable.
+- Executable-name comparison against the allowed-binary entries.
+
+The policy map is designed to constrain which binaries a registered process may execute.
+
+Fork tracking and parent-state lookup are intended to support policy inheritance. Complete process lifecycle and identity correctness remain areas requiring additional validation.
+
+### 2. Network Gate
+
+`lsm/socket_connect`
+
+The network gate evaluates connection attempts made by tracked processes.
+
+The current implementation includes:
+
+- Taint-based connection denial.
+- IPv6 denial for tracked processes.
+- IPv4 destination allowlist lookup.
+- Denial when a tracked process does not have an allowed IPv4 destination entry.
+- Audit events for selected blocked operations.
+
+The gate operates on connection attempts observed by this LSM hook. It should not be interpreted as complete mediation of every possible network transmission, existing connection, or protocol path.
+
+### 3. File-Access Gate and Taint Elevation
+
+`lsm/file_open`
+
+The file-open hook looks up the inode associated with an open operation and checks it against the configured inode policy map.
+
+For tracked processes, the implementation can:
+
+1. Identify an inode with a configured sensitivity level.
+2. Elevate the associated process taint when a sufficiently sensitive inode is encountered.
+3. Emit an event describing the taint change.
+4. Deny the file-open operation when the configured enforcement threshold is exceeded and enforcement is enabled.
+
+The kernel implementation evaluates a file-open operation; it does not establish that every subsequent file read or data transfer is monitored.
+
+### 4. Process and IPC Taint Tracking
+
+The eBPF source contains additional experiments for propagating taint across process and IPC boundaries.
+
+The current code includes:
+
+| Hook or mechanism | Research purpose |
+|---|---|
+| `sched_process_fork` | Copy selected parent process state to a child |
+| `lsm/mmap_file` | Track tainted shared-file mappings |
+| `lsm/ptrace_access_check` | Monitor selected cross-process access |
+| `lsm/shm_shmat` | Track System V shared-memory interactions |
+| Task storage | Associate taint state with kernel tasks |
+| Socket storage | Explore socket-associated taint state |
+
+The Go loader attaches selected LSM and tracepoint programs. The presence of additional BPF programs in the source does not mean every declared hook is currently attached by the loader.
+
+Process identity, PID reuse, cgroup movement, thread-versus-process semantics, and state cleanup require further testing.
+
+---
+
+## Information Flow Control
+
+One of Telos's main research directions is cross-vector taint tracking.
+
+The system aims to connect information sources with the execution and network permissions of the process that interacts with them.
+
+An example flow is:
+
+1. A process is registered with Cortex and represented in the kernel's process map.
+2. The process attempts to open an inode marked as sensitive.
+3. The `file_open` hook evaluates the inode policy and may elevate the process taint.
+4. The configured enforcement rules can deny the sensitive open operation.
+5. A subsequent connection attempt is evaluated against the process's taint and network policy.
+6. A sufficiently tainted process can be denied by the network gate.
+
+This mechanism is referred to in the project as **Network Slam**.
+
+Its effectiveness depends on process tracking, inode-policy population, successful hook attachment, enforcement configuration, and correct taint lifecycle handling.
+
+It is not a guarantee that sensitive information can never leave the system.
+
+---
+
+## Domain Intelligence and DNS Interception
+
+Telos includes a DNS proxy that listens on UDP port `5353` by default.
+
+The proxy is designed to:
+
+- Receive agent DNS queries.
+- Evaluate domains using the Domain Intelligence Engine.
+- Forward permitted queries to an upstream DNS resolver.
+- Coordinate IPv4 network-policy entries with the Core daemon.
+- Expire temporary network authorizations using TTL-based cleanup.
+
+The current implementation has an IPv4-oriented network authorization path. Its DNS, address-resolution, and kernel-map behaviour should not be interpreted as comprehensive IPv4 and IPv6 policy enforcement.
+
+The cleanup implementation uses a bounded pending-cleanup queue and a background worker to manage temporary authorization expiry.
+
+---
+
+## Browser Eye
+
+Browser Eye is a Manifest V3 Chrome extension intended to detect potentially untrusted browser content and report relevant taint signals to Cortex.
+
+Its repository components include:
+
+- A content script.
+- A background service worker.
+- A native messaging host.
+- A browser-to-Cortex reporting path.
+
+The extension is intended to provide browser-context signals that can be associated with registered agent processes.
+
+Browser-side taint detection is a supporting signal, not a proof that every prompt injection or malicious page will be detected.
+
+---
+
+## Mirage Deception
+
+Telos includes an experimental deception subsystem named Mirage.
+
+The implementation includes:
+
+- Configurable honey-file entries.
+- A map associating inode identifiers with deception records.
+- Stored honey-file payload data.
+- Kernel read and metadata observation probes.
+- A Python-side Mirage manager.
+
+The intended use is to create controlled decoy interactions and record selected access behaviour.
+
+Mirage remains an experimental subsystem. It should not be treated as a validated intrusion-detection or attacker-attribution mechanism.
+
+---
+
+## Watchdog and Observability
+
+The Go daemon and Python Cortex communicate through local IPC.
+
+A heartbeat mechanism monitors the control-plane connection.
+
+The implementation contains two configurable response paths:
+
+**Fail-Open**
+
+The daemon switches the BPF configuration to audit-only behaviour by disabling the configured blocking flag.
+
+**Fail-Closed**
+
+The daemon removes entries from the dynamic network allowlist.
+
+These are different availability and confidentiality responses. The fail-closed path is an allowlist flush; it is not a universal termination of every network connection or a system-wide network kill switch.
+
+The project also contains:
+
+- Ring-buffer event collection.
+- Structured audit logging.
+- Process-map cleanup routines.
+- Prometheus instrumentation.
+- A terminal dashboard.
+- A web telemetry dashboard.
+
+These components support runtime observation and debugging.
+
+---
+
+## Hyperion XDP Integration
+
+Telos includes an experimental integration client for [Hyperion XDP](https://github.com/nevinshine/hyperion-xdp).
+
+The Python client supports commands such as:
+
+- `block_ip`
+- `add_signature`
+
+The current client communicates through a Unix-domain socket, using `/tmp/hyperion.sock` by default.
+
+This is an integration interface to a separate XDP project, not an indication that Telos alone provides NIC-level enforcement.
+
+The hostname-to-IP resolution, command handling, controller availability, and end-to-end packet-drop behaviour must be validated in the combined environment before relying on the integration.
+
+---
+
+## Sentinel VMI and HEKI Integration
+
+The Go loader contains an optional HEKI bridge intended to communicate with [Sentinel VMI](https://github.com/nevinshine/sentinel-vmi).
+
+The bridge can be enabled by setting:
+
+```bash
+export TELOS_HEKI_VMI_SOCKET=/path/to/sentinel-vmi.sock
+```
+
+The current implementation explores registering selected BPF map regions with the external VMI component for possible hypervisor-mediated protection.
+
+The bridge is optional and disabled when the socket path is not configured.
+
+The presence of this bridge does not establish successful hardware-backed map protection, resistance to kernel compromise, or a verified security boundary. Those properties require separate integration and hardware/virtualization validation.
+
+---
+
+## Recorded Engineering Areas
+
+The repository preserves development work across several research stages.
+
+| Research area | Main components |
+|---|---|
+| Intent networking | Cortex gRPC server, Guardian, network-policy maps |
+| Domain intelligence | SQLite classification, typosquat detection, reputation scoring |
+| DNS interception | Local DNS proxy, upstream forwarding, TTL-based authorization |
+| Execution boundary | `bprm_check_security`, execution policy map, LOLBin classification |
+| Runtime telemetry | Dashboard, ring-buffer events, Prometheus instrumentation |
+| Taint tracking | Inode sensitivity, process taint, fork and IPC-related experiments |
+| State management | LRU map experiments, cleanup routines |
+| Watchdog | Cortex heartbeat, audit-only and network-allowlist-flush responses |
+| Hyperion integration | Optional XDP communication client |
+| HEKI integration | Optional Sentinel VMI map-registration bridge |
+
+The project has moved beyond an architecture-only concept: it contains user-space and kernel-side implementation components. However, the validation of each subsystem is separate, and the repository does not claim a fully verified production system.
 
 ---
 
@@ -173,342 +462,280 @@ When the Domain Intelligence Engine denies a domain, Telos resolves the underlyi
 
 ### Prerequisites
 
-- Linux Kernel >= 5.15 (eBPF LSM support required)
-- Go >= 1.21
-- Python 3.10+
-- clang / llvm (for eBPF compilation)
-- bpftool (for BTF/vmlinux generation)
+The current build is Linux-oriented and configured primarily for x86-64.
 
-### Installation
+- Linux kernel with `CONFIG_BPF_SYSCALL` enabled.
+- Linux BPF LSM support enabled with `CONFIG_BPF_LSM=y`.
+- BPF LSM active in the running kernel's LSM configuration.
+- Kernel BTF available at `/sys/kernel/btf/vmlinux`.
+- Clang with the BPF target.
+- LLVM tooling.
+- `bpftool`.
+- BPF development headers, including the libbpf headers.
+- Go 1.21 or later.
+- Python 3.10 or later.
+
+Kernel version alone does not guarantee compatibility. Required LSM hooks, BTF definitions, tracepoints, and kprobe symbols depend on the running kernel.
+
+The current Makefile specifies the x86 BPF target architecture, and parts of the code reference x86-64 kernel symbols.
+
+### Clone the repository
 
 ```bash
 git clone https://github.com/nevinshine/telos-runtime.git
 cd telos-runtime
-
-# Install Python dependencies
-pip install -r cortex/requirements.txt
-
-# (Optional) Download the LLM model for control-plane escalation
-./scripts/download_model.sh
 ```
 
-### Building and Installing Telos
+### Build
 
-Build the eBPF programs and Go components:
+Generate the BPF object and build the Go loader:
 
 ```bash
 make all
 ```
 
-Install the `telos` CLI globally:
+The build performs:
 
-```bash
-sudo make install
+- BPF compilation from `telos_core/src/bpf_lsm.c`.
+- BTF header generation when `vmlinux.h` is absent.
+- Go loader compilation.
+
+The resulting artifacts are:
+
+```text
+bin/
+├── bpf_lsm.o
+└── telos_daemon
 ```
 
-### Running Telos
+### Install Python dependencies
 
 ```bash
-export TELOS_CORTEX_AUTH_TOKEN="$(python3 - <<'PY'
-import secrets
-print(secrets.token_urlsafe(32))
-PY
-)"
-sudo -E telos start    # Build and launch the full runtime
-sudo telos status   # Check system health
-sudo telos dash     # Launch the real-time Telemetry Dashboard
-sudo telos stop     # Gracefully stop all components
-telos help          # Display help
+python3 -m pip install -r cortex/requirements.txt
 ```
 
-### Web Telemetry Dashboard
+The local LLM functionality is optional and requires an appropriate `llama-cpp-python` installation and model. Without it, Cortex uses the available deterministic classification paths and denies unresolved domain escalations.
+
+### Configure authentication
+
+Cortex requires a configured authentication token for its gRPC control plane.
+
+Generate a local token:
+
+```bash
+export TELOS_CORTEX_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+```
+
+The default Cortex bind address is `127.0.0.1`. Keep the service local unless remote communication has been protected with an appropriate transport and network boundary.
+
+The bearer token provides application-level authentication; it does not itself encrypt network traffic.
+
+### Start the runtime
+
+```bash
+sudo -E ./telos start
+```
+
+The launcher builds the BPF object and Go loader, starts the Core daemon, and launches Cortex.
+
+The launcher is designed primarily for local development and may require environment-specific adjustment for Python installations, dependency visibility under `sudo`, and system paths.
+
+### Runtime commands
+
+```bash
+sudo ./telos status
+sudo ./telos dash
+sudo ./telos stop
+./telos help
+```
+
+---
+
+## Web Telemetry Dashboard
+
+The repository also contains a web dashboard.
+
+Run it locally:
 
 ```bash
 python3 web_dashboard.py
-# Open http://127.0.0.1:8088
-
-# Optional: require a local bearer token
-TELOS_DASH_TOKEN=change-me python3 web_dashboard.py
-# Open http://127.0.0.1:8088/?token=change-me
-
-# Binding beyond localhost requires TELOS_DASH_TOKEN
-TELOS_DASH_TOKEN=change-me python3 web_dashboard.py --host 0.0.0.0
 ```
-The Cortex gRPC control plane binds to `127.0.0.1` by default and requires
-clients to include `TELOS_CORTEX_AUTH_TOKEN` as a bearer token in gRPC metadata.
-Only override the bind host for a remote deployment after adding a trusted
-network boundary.
+
+Open:
+
+```text
+http://127.0.0.1:8088
+```
+
+An optional dashboard token can be configured:
+
+```bash
+TELOS_DASH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+python3 web_dashboard.py
+```
+
+For remote binding, configure authentication and an appropriate network boundary. Do not expose an unauthenticated dashboard to an untrusted network.
+
+The Cortex gRPC control plane defaults to localhost and requires bearer-token metadata from clients.
 
 ---
 
-## Demonstrations
+## Browser Extension Setup
 
-### Demo 1: Execution Gate (LOLBin Defense)
+Browser Eye is an optional component.
 
-```bash
-sudo -E telos start
-export TELOS_CORTEX_AUTH_TOKEN="same-token-used-by-cortex"
-python3 demo_payload.py
-```
-
-**What happens:**
-1. Agent declares intent: _"I need to download a file from the server"_
-2. `curl` executes successfully (it was authorized)
-3. `nc` is **BLOCKED** — the Execution Gate denies it because it was never part of the declared intent
-4. Agent declares malicious intent: _"I need to share credentials"_
-5. `cat /etc/passwd` is **BLOCKED** — sensitive file access denied
-6. `nc githuh.com 4444` is **BLOCKED** — both the binary and the typosquatted domain are denied
-
-### Demo 2: Information Flow Control (Network Slam)
+The Makefile provides a native messaging host installation target:
 
 ```bash
-sudo -E telos start
-export TELOS_CORTEX_AUTH_TOKEN="same-token-used-by-cortex"
-sudo -E python3 demo_ifc.py
+make install_ext
 ```
 
-**What happens:**
-1. Agent declares: _"I need to check security compliance"_
-2. Agent reads `/etc/shadow` — eBPF elevates taint to `CRITICAL`
-3. Agent tries `curl evil.com` — **Network Slam** kicks in, connection killed with `-EPERM`
-4. Data never leaves the machine
+The extension itself must also be loaded in Chrome using the browser's extension management interface and Developer Mode.
 
-### Demo 3: Hyperion XDP Bridge
-
-```bash
-# Terminal 1: Start Hyperion XDP
-cd ~/code/hyperion-xdp && sudo ./bin/hyperion_ctrl -iface lo -telemetry
-
-# Terminal 2: Start Telos
-cd ~/code/telos-runtime && sudo -E telos start
-
-# Terminal 3: Query a typosquatted domain
-python3 -c "
-from dnslib import DNSRecord
-q = DNSRecord.question('githuh.com')
-r = q.send('127.0.0.1', 5353, tcp=False, timeout=5)
-print(DNSRecord.parse(r))
-"
-```
-
-**Watch Terminal 1:** Hyperion prints `[TELOS-RPC] Added 97.107.140.81 to XDP Blacklist`
+Its operation depends on the native messaging host, browser permissions, and Cortex connectivity.
 
 ---
 
-## Performance
+## Demonstrations and Tests
 
-Benchmarked under **10 Million operations** across **100 concurrent threads** on native Linux:
+The repository includes demonstration and test programs for several subsystems.
 
-| Syscall Hook | Native Baseline | Telos Guarded | Overhead |
-|:-------------|:---------------:|:-------------:|:--------:|
-| `file_open` (IO) | 26.51 us | 28.79 us | +2.27 us (+8.5%) |
-| `bprm_check_security` (Exec) | 6431 us | 6625 us | +193 us (+3.0%) |
-| `socket_connect` (Network) | 195.57 us | 199.46 us | +3.89 us (+1.9%) |
+| Area | Files |
+|---|---|
+| Execution and taint demonstrations | `demo_payload.py`, `demo_ifc.py` |
+| Cortex end-to-end test | `cortex/test_e2e.py` |
+| Cortex control-plane security | `cortex/test_control_security.py` |
+| DNS behaviour | `tests/verify_dns.sh`, `cortex/test_dns_proxy_ttl.py` |
+| Inode policy | `tests/verify_inode.sh` |
+| Mirage | `tests/verify_mirage.py` |
+| Phase 2 validation | `tests/verify_m2.py`, `docs/phase2-child-cgroup-runtime-validation.md` |
+| Stress testing | `benchmarks/taint_stress.py`, `benchmarks/torture_test.py` |
 
-> [!NOTE]
-> Sub-microsecond map lookups. Zero-copy ringbuf telemetry. Production-grade overhead at enterprise scale.
+These scripts exercise different parts of the implementation. They do not all represent full kernel-to-control-plane integration tests.
+
+**Testing precaution:** run kernel enforcement, taint, and attack-simulation scripts only in a disposable Linux test environment. Some tests deliberately launch processes, alter policy state, or exercise kernel blocking paths.
+
+---
+
+## Performance and Benchmarking
+
+The repository preserves several benchmark and stress-test harnesses.
+
+- `benchmarks/baseline_bench.py` measures baseline process-launch latency.
+- `benchmarks/lsm_bench.py` measures process-launch latency with the Telos LSM runtime active.
+- `benchmarks/taint_stress.py` explores clean and tainted process behaviour.
+- `benchmarks/torture_test.py` explores concurrent process creation and rapid taint updates.
+- `tests/benchmark_torture.c` provides a multithreaded file-open, execution, and network-connection stress harness.
+
+The benchmark scripts use different iteration counts and methodologies. In particular, `lsm_bench.py` uses an estimated baseline rather than a paired measured baseline from the same run.
+
+For this reason, the earlier headline overhead figures are not reproduced here as established performance results.
+
+A reproducible performance claim should include the exact CPU, kernel, compiler, test configuration, warm-up procedure, baseline measurements, raw results, and statistical summary.
 
 ---
 
 ## Project Structure
 
-```
+```text
 telos-runtime/
-├── telos                      # CLI Orchestrator
-├── cortex/                    # AI Intelligence Engine (Python)
-│   ├── main.py                #   Cortex gRPC Server
-│   ├── verifier.py            #   Dual-Gate Intent Verifier
-│   ├── domain_intel.py        #   Domain Intelligence (L0-L4)
-│   ├── exec_intel.py          #   Execution Intelligence (LOLBin)
-│   ├── dns_proxy.py           #   DNS Interception Proxy
-│   ├── guardian.py            #   Agent Registry and Taint Manager
-│   ├── llm_verifier.py        #   LLM Escalation (Control Plane)
-│   ├── mirage_manager.py      #   Deception Engine
-│   └── policy.yaml            #   Security Policy Configuration
-├── telos_core/                # eBPF Kernel Security Module (C + Go)
-│   ├── src/bpf_lsm.c         #   LSM Hooks (exec, file, connect)
-│   ├── loader/main.go         #   Go eBPF Loader + IPC + Prometheus
-│   └── maps/                  #   Shared map definitions
-├── shared/                    # gRPC Protocol Definitions
-│   ├── protocol.proto         #   Protobuf schema
-│   └── common_maps.h          #   Shared C struct definitions
-├── browser_eye/               # Chrome Extension (Browser Taint)
-├── deploy/                    # Docker + Systemd Configs
-│   ├── telos-loader.service   #   Go Daemon systemd unit
-│   ├── telos-cortex.service   #   Python Cortex systemd unit
-│   └── vulnerable_agent/      #   Red team simulation scripts
-├── benchmarks/                # Performance and Stress Tests
-├── tests/                     # Verification Scripts
-├── demo_payload.py            # Phase 5 Demo (Exec Gate)
-├── demo_ifc.py                # Phase 7 Demo (IFC Network Slam)
-└── Makefile                   # Build system
+├── telos                      # Local CLI wrapper
+├── telos_cli.py               # Terminal runtime orchestrator
+├── cortex/                    # Python control plane
+│   ├── main.py                # gRPC service and intent handling
+│   ├── verifier.py            # Intent decision pipeline
+│   ├── domain_intel.py        # Domain classification
+│   ├── exec_intel.py          # Execution classification
+│   ├── llm_verifier.py        # Optional local LLM escalation
+│   ├── guardian.py            # Agent registry and taint state
+│   ├── dns_proxy.py           # DNS interception
+│   ├── mirage_manager.py      # Deception subsystem
+│   ├── hyperion_client.py     # Hyperion IPC client
+│   ├── unix_socket.py         # Core IPC client
+│   ├── auth.py                # gRPC token authentication
+│   ├── config.py              # Configuration validation
+│   ├── audit.py               # Audit trail
+│   └── policy.yaml            # Runtime policy
+├── telos_core/
+│   ├── src/
+│   │   ├── bpf_lsm.c          # eBPF LSM programs
+│   │   └── gva_leaker.c       # Experimental map-address support
+│   ├── maps/                  # Shared BPF map definitions
+│   └── loader/
+│       ├── main.go            # Go loader and daemon
+│       ├── heki_bridge.go     # Optional Sentinel VMI bridge
+│       ├── gva_leaker.go      # Map-address handling
+│       ├── elf_loader.go      # ELF-related loader support
+│       ├── audit.go           # Audit support
+│       └── batcher.go         # Event batching
+├── browser_eye/               # Chrome extension
+│   └── native_host/           # Native messaging integration
+├── shared/                    # gRPC and shared definitions
+├── deploy/                    # Service and test deployment files
+├── tests/                     # Verification and stress tests
+├── benchmarks/                # Benchmark harnesses
+├── docs/                      # Research and validation records
+├── demo_payload.py            # Execution-gate demonstration
+├── demo_ifc.py                # Taint/network demonstration
+└── Makefile                   # Build targets
 ```
 
 ---
 
-## Engineering Phases
+## Security Model and Limitations
 
-<details>
-<summary><b>Phase 1-3: Foundation</b> — Intent Networking and Browser Extension</summary>
+Telos is a research system, not a replacement for Linux security hardening, sandboxing, or an independently validated endpoint security product.
 
-- Established the Cortex AI gRPC server and eBPF socket map
-- Built the Browser Eye Chrome extension for pre-OS URL taint detection
-- Connected natural language intents to dynamic kernel drawbridges
+Its security properties depend on the kernel configuration, program loading, map state, process tracking, control-plane availability, and policy correctness.
 
-</details>
+### Process scope
 
-<details>
-<summary><b>Phase 4: DNS Interception and Domain Intelligence</b></summary>
+The primary LSM policies apply to processes represented in the relevant kernel maps. Operations from untracked processes may follow the allow paths in the current BPF implementation.
 
-- SQLite-backed domain scoring engine with 5 classification layers (L0-L4)
-- Typosquat detection via Levenshtein distance and homoglyph normalization
-- Transparent DNS proxy on port 5353 with upstream forwarding to 8.8.8.8
-- Combo-squat defense via root domain extraction and embedded brand detection
+Process identity and lifecycle handling require additional work, including PID reuse, thread-versus-process semantics, cgroup migration, child initialization, and cleanup.
 
-</details>
+### Kernel privilege boundary
 
-<details>
-<summary><b>Phase 5: Execution Boundary</b> — Syscall-Level LOLBin Defense</summary>
+BPF LSM provides kernel-mediated hooks for selected operations when the relevant programs are successfully loaded and attached.
 
-- `bprm_check_security` LSM hook intercepts every `execve()` call
-- Per-intent execution allowlists stored in `exec_policy_map`
-- Parent-inheritance tracking prevents fork/exec bypass
-- Execution Intelligence Engine classifies binaries by risk category
+It does not make the host immune to a privileged administrator, malicious kernel code, compromised kernel configuration, or an attacker able to alter or detach the enforcement components.
 
-</details>
+The project does not claim that root-level malware cannot bypass the system.
 
-<details>
-<summary><b>Phase 6: Telemetry Dashboard</b></summary>
+### Network coverage
 
-- Split-screen terminal UI displaying Cortex AI events and Kernel eBPF events
-- Real-time tail of intent declarations, blocks, and taint mutations
+The current network gate evaluates selected `socket_connect` operations. It is not a universal network firewall and does not prove that all outbound traffic, existing connections, or every protocol path is mediated.
 
-</details>
+### Filesystem coverage
 
-<details>
-<summary><b>Phase 7: Dynamic Data-Flow Tracking (IFC)</b> — The Capstone</summary>
+The file-access implementation uses configured inode policy and the `file_open` hook. It does not prove complete mediation of every file read, memory mapping, or data-transfer path.
 
-- Cross-vector taint propagation: file access triggers network revocation
-- `file_open` hook monitors inode sensitivity map
-- Reading a CRITICAL file elevates taint to `TAINT_CRITICAL`
-- `socket_connect` hook enforces Network Slam — drops all connections
-- Prevents data exfiltration even when the agent has legal network access
+### Intent and domain classification
 
-</details>
+Intent evaluation uses rule-based scoring, keyword matching, domain databases, reputation values, and optional LLM escalation.
 
-<details>
-<summary><b>Phase 8: CLI and Documentation Polish</b></summary>
+These methods may produce false positives and false negatives. They do not constitute semantic verification of arbitrary agent behaviour.
 
-- `telos` CLI orchestrator with `start`, `stop`, `status`, `dash`, `help`
-- Comprehensive whitepaper documenting the architecture
+### Control-plane availability
 
-</details>
+The watchdog implements configurable responses to missing Cortex heartbeats. The fail-open and fail-closed behaviours have different consequences and should be selected according to the environment's availability and confidentiality requirements.
 
-<details>
-<summary><b>Phase 9: Extreme Contention Benchmarking</b></summary>
+### Hypervisor and XDP integrations
 
-- 10M-operation stress tests across 100 concurrent threads
-- File open overhead: +2.27us (+8.5%)
-- Exec gate overhead: +193us (+3.0%)
-- Network gate overhead: +3.88us (+1.9%)
+Hyperion and Sentinel VMI are separate projects. Their interfaces in this repository are experimental integrations, not proof of hardware-level or NIC-level enforcement.
 
-</details>
+### Side channels and host compromise
 
-<details>
-<summary><b>Phase 10: LRU State Management</b></summary>
-
-- Migrated `process_map` and `network_map` to `BPF_MAP_TYPE_LRU_HASH`
-- Kernel-level pressure valve: graceful eviction under memory pressure
-
-</details>
-
-<details>
-<summary><b>Phase 11: Fail-Open / Fail-Closed Heartbeat</b></summary>
-
-- Bidirectional watchdog between Go eBPF daemon and Python Cortex
-- Fail-Open: Audit-only mode (preserves uptime)
-- Fail-Closed: Full network flush (zero-trust lockdown)
-
-</details>
-
-<details>
-<summary><b>Phase 12: Enterprise Observability</b></summary>
-
-- Prometheus metrics endpoint on `:9094/metrics`
-- Counters: `telos_exec_blocks_total`, `telos_network_blocks_total`, `telos_ifc_elevations_total`
-- Gauge: `telos_active_drawbridges`
-- Systemd service files for production deployment
-
-</details>
-
-<details>
-<summary><b>Phase 13: Hyperion XDP Bridge</b></summary>
-
-- Telos Domain Intelligence pushes malicious IPs to Hyperion XDP via HTTP RPC
-- Hyperion `blacklist_map` drops packets at NIC level with `XDP_DROP`
-- Wire-speed enforcement — packets killed before reaching the network stack
-
-</details>
-
-<details>
-<summary><b>Phase 14: Sentinel Heki Integration (Ring -1)</b></summary>
-
-- Established Hypervisor-Enforced Kernel Integrity (Heki) via a cross-layer IPC bridge (`/tmp/heki.sock`).
-- `telos_core` dynamically leaks the Guest Virtual Addresses (GVA) of critical BPF maps to `sentinel-vmi` using `bpf_map_update_value` kprobes.
-- The VMI hypervisor performs page-table walks using the guest's `CR3` to resolve physical addresses and locks the maps using hardware Extended Page Tables (EPT/NPT) write-protection.
-- **Drawbridge Protocol**: Dynamic map updates are safely permitted via cryptographic `CPUID` signals (`KVM_EXIT_CPUID`) from `telos_daemon`, verified using a hypervisor-issued 32-bit `Nonce` and Thread `CR3`.
-- **Mock IPC Testing Mode**: Fully simulates the Ring -1 pipeline (GPA translation bypass & mock nonces) for cloud VMs lacking bare-metal nested virtualization (`/dev/kvm`).
-- **Performance**: Zero-bypass accuracy. Hardware VM-Exit intercepts and MTF single-stepping incur only ~4.5μs to 5μs overhead per policy mutation, completely invisible to the 100,000+ ops/sec throughput.
-
-</details>
-
----
-
-## Configuration
-
-Edit `cortex/policy.yaml` to customize security boundaries:
-
-```yaml
-execution:
-  default_mode: enforce          # enforce | audit
-  safe_binaries:                 # Always allowed (system essentials)
-    - cat
-    - ls
-    - curl
-
-network:
-  always_allowed:                # Pre-authorized destinations
-    - api.weather.com
-    - github.com
-
-filesystem:
-  sensitive_paths:               # Files that trigger taint elevation
-    - /etc/shadow
-    - /etc/passwd
-    - ~/.ssh/id_*
-```
-
----
-
-## Development
-
-```bash
-make bpf          # Build eBPF objects only
-make loader       # Build Go loader only
-make all          # Full build (BPF + Loader)
-
-cd tests && bash verify.sh           # Run verification suite
-cd benchmarks && python3 lsm_bench.py  # Run performance benchmarks
-```
+Telos does not claim protection against hardware and microarchitectural side channels, compromised host software, kernel vulnerabilities, malicious dependencies, or a compromised compiler toolchain.
 
 ---
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
 
 ---
 
 <p align="center">
-  <b>Telos</b> — <em>Because intent should be the perimeter.</em>
+  <b>Telos Runtime</b> — <em>Exploring intent-driven security at the operating-system boundary.</em>
 </p>
